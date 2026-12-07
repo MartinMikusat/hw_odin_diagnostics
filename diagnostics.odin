@@ -70,6 +70,7 @@ report_redact :: proc(text, home: string, allocator := context.allocator) -> str
 // report_build assembles the report: an environment header, the journal around
 // the last failure, and the newest matching macOS crash report.
 report_build :: proc(config: Config, allocator := context.allocator) -> string {
+	NS.scoped_autoreleasepool()
 	home := home_directory()
 	builder := strings.builder_make(context.temp_allocator)
 	defer strings.builder_destroy(&builder)
@@ -104,9 +105,9 @@ report_routine :: proc(line: string) -> bool {
 // plain tail when nothing failed.
 report_journal_tail :: proc(path: string, allocator := context.allocator) -> string {
 	data, read_error := os.read_entire_file(path, context.temp_allocator)
-	if read_error != nil {return "(no journal)\n"}
+	if read_error != nil {return strings.clone("(no journal)\n", allocator)}
 	lines := strings.split_lines(string(data), context.temp_allocator)
-	if len(lines) == 0 {return "(empty journal)\n"}
+	if len(lines) == 0 {return strings.clone("(empty journal)\n", allocator)}
 	last_failure := -1
 	for line, index in lines {
 		if report_failure(line) {last_failure = index}
@@ -142,10 +143,10 @@ report_journal_tail :: proc(path: string, allocator := context.allocator) -> str
 report_crash_report :: proc(config: Config, allocator := context.allocator) -> string {
 	directory := fmt.tprintf("%s/Library/Logs/DiagnosticReports", home_directory())
 	handle, open_error := os.open(directory)
-	if open_error != nil {return "(no crash reports)\n"}
+	if open_error != nil {return strings.clone("(no crash reports)\n", allocator)}
 	defer os.close(handle)
 	infos, read_error := os.read_dir(handle, -1, context.temp_allocator)
-	if read_error != nil {return "(no crash reports)\n"}
+	if read_error != nil {return strings.clone("(no crash reports)\n", allocator)}
 	defer os.file_info_slice_delete(infos, context.temp_allocator)
 
 	bundle_marker := strings.concatenate({config.display_name, ".app"}, context.temp_allocator)
@@ -164,7 +165,7 @@ report_crash_report :: proc(config: Config, allocator := context.allocator) -> s
 			best_time = info.modification_time
 		}
 	}
-	if len(best) == 0 {return "(no crash reports)\n"}
+	if len(best) == 0 {return strings.clone("(no crash reports)\n", allocator)}
 
 	data, _ := os.read_entire_file(best, context.temp_allocator)
 	lines := strings.split_lines(string(data), context.temp_allocator)
@@ -187,6 +188,7 @@ reveal_path :: proc(path: string) {
 }
 
 copy_to_clipboard :: proc(text: string) -> bool {
+	NS.scoped_autoreleasepool()
 	pasteboard := intrinsics.objc_send(^NS.Object, cast(^NS.Object)intrinsics.objc_find_class("NSPasteboard"), "generalPasteboard")
 	if pasteboard == nil {return false}
 	_ = intrinsics.objc_send(i64, pasteboard, "clearContents")

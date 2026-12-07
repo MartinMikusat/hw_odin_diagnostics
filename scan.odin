@@ -68,6 +68,7 @@ app_info_clone :: proc(app: App_Info, allocator: mem.Allocator) -> App_Info {
 // app_info reads one bundle. It returns false for a bundle that is not ours or
 // has no identifier.
 app_info :: proc(path, prefix: string, allocator := context.allocator) -> (App_Info, bool) {
+	NS.scoped_autoreleasepool()
 	bundle := NS.Bundle_bundleWithPath(ns_string(path))
 	if bundle == nil {return {}, false}
 	bundle_id_ns := NS.Bundle_bundleIdentifier(bundle)
