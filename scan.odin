@@ -1,5 +1,6 @@
 package diagnostics
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -69,7 +70,9 @@ app_info_clone :: proc(app: App_Info, allocator: mem.Allocator) -> App_Info {
 app_info :: proc(path, prefix: string, allocator := context.allocator) -> (App_Info, bool) {
 	bundle := NS.Bundle_bundleWithPath(ns_string(path))
 	if bundle == nil {return {}, false}
-	bundle_id := NS.String_odinString(NS.Bundle_bundleIdentifier(bundle))
+	bundle_id_ns := NS.Bundle_bundleIdentifier(bundle)
+	if bundle_id_ns == nil {return {}, false}
+	bundle_id := NS.String_odinString(bundle_id_ns)
 	if !strings.has_prefix(bundle_id, prefix) {return {}, false}
 	name := bundle_string(bundle, "CFBundleName")
 	if len(name) == 0 {name = bundle_string(bundle, "CFBundleExecutable")}
@@ -88,5 +91,8 @@ app_info :: proc(path, prefix: string, allocator := context.allocator) -> (App_I
 bundle_string :: proc(bundle: ^NS.Bundle, key: string) -> string {
 	value := NS.Bundle_objectForInfoDictionaryKey(bundle, ns_string(key))
 	if value == nil {return ""}
+	if !bool(intrinsics.objc_send(NS.BOOL, cast(^NS.Object)value, "isKindOfClass:", intrinsics.objc_find_class("NSString"))) {
+		return ""
+	}
 	return NS.String_odinString(cast(^NS.String)value)
 }

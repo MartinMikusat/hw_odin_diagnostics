@@ -59,9 +59,11 @@ report_default_path :: proc(config: Config, allocator := context.allocator) -> s
 }
 
 // report_redact keeps the user's home directory out of anything they might send.
+// Always returns a newly allocated string in `allocator`.
 report_redact :: proc(text, home: string, allocator := context.allocator) -> string {
-	if len(home) == 0 {return text}
-	output, _ := strings.replace_all(text, home, "~", allocator)
+	if len(home) == 0 {return strings.clone(text, allocator)}
+	output, was_alloc := strings.replace_all(text, home, "~", allocator)
+	if !was_alloc {return strings.clone(output, allocator)}
 	return output
 }
 
@@ -69,7 +71,8 @@ report_redact :: proc(text, home: string, allocator := context.allocator) -> str
 // the last failure, and the newest matching macOS crash report.
 report_build :: proc(config: Config, allocator := context.allocator) -> string {
 	home := home_directory()
-	builder := strings.builder_make(allocator)
+	builder := strings.builder_make(context.temp_allocator)
+	defer strings.builder_destroy(&builder)
 	process := NS.ProcessInfo_processInfo()
 	os_version := process != nil ? NS.String_odinString(NS.ProcessInfo_operatingSystemVersionString(process)) : "unknown"
 	crashed := os.exists(marker_path(config.app_name, context.temp_allocator))
@@ -81,8 +84,8 @@ report_build :: proc(config: Config, allocator := context.allocator) -> string {
 	fmt.sbprintf(&builder, "arch: %v\n", ODIN_ARCH)
 	fmt.sbprintf(&builder, "previous run crashed: %s\n", crashed ? "yes" : "no")
 	fmt.sbprintf(&builder, "generated: %v\n", time.now())
-	fmt.sbprintf(&builder, "\n--- journal ---\n%s", report_journal_tail(journal_path(config.app_name, context.temp_allocator), allocator))
-	fmt.sbprintf(&builder, "\n--- crash report ---\n%s", report_crash_report(config, allocator))
+	fmt.sbprintf(&builder, "\n--- journal ---\n%s", report_journal_tail(journal_path(config.app_name, context.temp_allocator), context.temp_allocator))
+	fmt.sbprintf(&builder, "\n--- crash report ---\n%s", report_crash_report(config, context.temp_allocator))
 
 	return report_redact(strings.to_string(builder), home, allocator)
 }
@@ -108,15 +111,29 @@ report_journal_tail :: proc(path: string, allocator := context.allocator) -> str
 	for line, index in lines {
 		if report_failure(line) {last_failure = index}
 	}
-	start, end := max(len(lines)-REPORT_TAIL_LINES, 0), len(lines)
-	if last_failure >= 0 {
-		start = min(start, max(last_failure-REPORT_CRASH_CONTEXT, 0))
-		end = max(end, min(last_failure+REPORT_CRASH_CONTEXT, len(lines)))
-	}
+	tail_start := max(len(lines)-REPORT_TAIL_LINES, 0)
 	builder := strings.builder_make(allocator)
-	for index in start ..< end {
-		if report_routine(lines[index]) {continue}
-		fmt.sbprintf(&builder, "%s\n", lines[index])
+	if last_failure >= 0 && last_failure+REPORT_CRASH_CONTEXT < tail_start {
+		fail_start := max(last_failure-REPORT_CRASH_CONTEXT, 0)
+		fail_end := min(last_failure+REPORT_CRASH_CONTEXT, len(lines))
+		for index in fail_start ..< fail_end {
+			if report_routine(lines[index]) {continue}
+			fmt.sbprintf(&builder, "%s\n", lines[index])
+		}
+		fmt.sbprintf(&builder, "...\n")
+		for index in tail_start ..< len(lines) {
+			if report_routine(lines[index]) {continue}
+			fmt.sbprintf(&builder, "%s\n", lines[index])
+		}
+	} else {
+		start := tail_start
+		if last_failure >= 0 {
+			start = min(start, max(last_failure-REPORT_CRASH_CONTEXT, 0))
+		}
+		for index in start ..< len(lines) {
+			if report_routine(lines[index]) {continue}
+			fmt.sbprintf(&builder, "%s\n", lines[index])
+		}
 	}
 	return strings.to_string(builder)
 }
@@ -139,8 +156,10 @@ report_crash_report :: proc(config: Config, allocator := context.allocator) -> s
 		data, file_error := os.read_entire_file(info.fullpath, context.temp_allocator)
 		if file_error != nil {continue}
 		text := string(data)
-		if !strings.contains(text, config.bundle_id) && !strings.contains(text, bundle_marker) {continue}
-		if len(best) == 0 || time.diff(best_time, info.modification_time) < 0 {
+		matched_bundle := len(config.bundle_id) > 0 && strings.contains(text, config.bundle_id)
+		matched_display := len(config.display_name) > 0 && strings.contains(text, bundle_marker)
+		if !matched_bundle && !matched_display {continue}
+		if len(best) == 0 || time.diff(best_time, info.modification_time) > 0 {
 			best = strings.clone(info.fullpath, context.temp_allocator)
 			best_time = info.modification_time
 		}
